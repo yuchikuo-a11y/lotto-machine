@@ -365,8 +365,9 @@ const isTouch = matchMedia('(pointer: coarse)').matches;
 const needsPermission = typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function';
 const shakeEl = $('shakeHint'), motionBtn = $('motionBtn');
 let shakeMode = false, motionSeen = false, lastAcc = null, energy = 0;
-let burst = false, burstStart = 0, quietSince = 0;
-const SHAKE_ON = 9, SHAKE_MIN_MS = 250, QUIET_MS = 220;
+let burst = false, burstStart = 0, quietSince = 0, burstFired = 0;
+// 門檻由模擬實測：中等以上力道的搖晃都偵測得到，走路、放著不動不會誤觸
+const SHAKE_ON = 3, SHAKE_MIN_MS = 250, QUIET_MS = 220, REPEAT_MS = 1300;
 function onMotion(e) {
   const a = e.accelerationIncludingGravity || e.acceleration;
   if (!a || a.x == null) return;
@@ -381,17 +382,22 @@ function shakeTick(now) {
   energy *= 0.96; // 沒有事件時慢慢歸零
   if (!shakeMode) return 0;
   if (energy > SHAKE_ON) {
-    if (!burst) { burst = true; burstStart = now; }
+    if (!burst) { burst = true; burstStart = now; burstFired = 0; }
     quietSince = 0;
+    // 一直搖不停：每隔一段時間自動再出一顆
+    if (now - burstStart >= SHAKE_MIN_MS && now - (burstFired || burstStart - REPEAT_MS + 600) >= REPEAT_MS) {
+      burstFired = now; onShake();
+    }
   } else if (burst) {
     if (!quietSince) quietSince = now;
     if (now - quietSince > QUIET_MS) {
       const long = quietSince - burstStart >= SHAKE_MIN_MS;
+      const fired = burstFired;
       burst = false; quietSince = 0;
-      if (long) onShake();
+      if (long && !fired) onShake();
     }
   }
-  return Math.min(1, Math.max(0, (energy - 3) / 14));
+  return Math.min(1, Math.max(0, (energy - 1.5) / 6));
 }
 function onShake() {
   if (drawing || releasing || dlg.style.display === 'flex') return;
