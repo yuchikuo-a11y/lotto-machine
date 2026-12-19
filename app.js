@@ -191,19 +191,20 @@ function applyConfig() {
 }
 
 // ---------- 物理 ----------
-let blowing = 0; // 吹風強度 0~1
+let blowing = 0; // 吹風強度 0~1（按鈕開獎時）
+let stir = 0;    // 實際攪動強度 = max(吹風, 手機搖晃)
 const G = 9.0, tmp = new THREE.Vector3(), nrm = new THREE.Vector3();
 function physics(dt) {
   const inside = balls.filter((b) => b.userData.state === 'in');
   for (const b of inside) {
     const v = b.userData.v;
     v.y -= G * dt;
-    if (blowing > 0) {
-      // 底部往上吹的亂流
+    if (stir > 0) {
+      // 底部往上吹的亂流（搖手機時跟著搖晃強度）
       const low = Math.max(0, (C.y - b.position.y) / R + 0.3);
-      v.y += (14 + Math.random() * 10) * blowing * low * dt;
-      v.x += (Math.random() - 0.5) * 30 * blowing * dt;
-      v.z += (Math.random() - 0.5) * 30 * blowing * dt;
+      v.y += (14 + Math.random() * 10) * stir * low * dt;
+      v.x += (Math.random() - 0.5) * 30 * stir * dt;
+      v.z += (Math.random() - 0.5) * 30 * stir * dt;
     }
     v.multiplyScalar(1 - 0.6 * dt);
     b.position.addScaledVector(v, dt);
@@ -291,48 +292,148 @@ function launch(b, slot) {
   d.base = Math.min(1, (slotGap * 0.92) / (2 * r));
 }
 
-async function startDraw() {
-  if (drawing) return;
-  if (drawn.length) {
+// ---------- 一輪開獎：開始 / 出一顆球 / 結束 ----------
+let roundActive = false, releasing = false, pool = [], roundCount = 0, launched = 0;
+function startRound() {
+  if (drawn.length || drawnBalls.length) {
     if (CFG.cont) {
       // 連續開獎：上一輪開出的球移出機器，不再放回
       for (const b of drawnBalls) { b.userData.state = 'used'; b.visible = false; }
     } else scatter();
     drawn = []; drawnBalls = [];
   }
-  const pool = balls.filter((b) => b.userData.state === 'in');
-  const count = Math.min(TOTAL(), pool.length);
-  if (count === 0) { showToast('號碼都開完了，請按「重來」'); return; }
-  drawing = true; drawBtn.disabled = resetBtn.disabled = setBtn.disabled = true;
-  await wait(200);
+  pool = balls.filter((b) => b.userData.state === 'in');
+  roundCount = Math.min(TOTAL(), pool.length);
+  launched = 0;
+  if (roundCount === 0) { showToast('號碼都開完了，請按「重來」'); return false; }
+  roundActive = true;
+  resultEl.innerHTML = '<span class="hint">攪拌中…</span>';
+  setBtn.disabled = true;
+  return true;
+}
+async function releaseOne() {
+  if (!roundActive || releasing || launched >= roundCount) return;
+  releasing = true;
+  const b = pool.splice(randInt(pool.length), 1)[0];
+  launch(b, launched++);
+  drawnBalls.push(b);
+  if (navigator.vibrate) { try { navigator.vibrate(40); } catch {} }
+  await wait(1300);
+  drawn.push(b.userData.n);
   renderResult(false);
-  blowing = 1;
-  await wait(2200);
-  for (let i = 0; i < count; i++) {
-    const b = pool.splice(randInt(pool.length), 1)[0];
-    launch(b, i);
-    await wait(TOTAL() > 8 ? 1000 : 1350);
-    drawn.push(b.userData.n); drawnBalls.push(b);
-    renderResult(false);
-    await wait(250);
-  }
-  blowing = 0;
+  releasing = false;
+  if (drawn.length >= roundCount) finishRound();
+  else renderShakeHint();
+}
+function finishRound() {
+  roundActive = false;
   if (CFG.cont) round++;
   renderResult(true);
   saveHistory();
   renderStatus();
-  drawing = false; drawBtn.disabled = resetBtn.disabled = setBtn.disabled = false;
+  setBtn.disabled = false;
   if (CFG.cont && remaining() === 0) { drawBtn.textContent = '已全部開完'; drawBtn.disabled = true; }
   else drawBtn.textContent = CFG.cont ? '下一輪' : '再開一次';
+  renderShakeHint();
+}
+// 按鈕開獎（電腦或沒有搖動感應器時）：自動攪拌並依序出球
+async function startDraw() {
+  if (drawing || roundActive) return;
+  if (!startRound()) return;
+  drawing = true; drawBtn.disabled = resetBtn.disabled = true;
+  blowing = 1;
+  await wait(2200);
+  while (roundActive) { await releaseOne(); await wait(TOTAL() > 8 ? 100 : 300); }
+  blowing = 0;
+  drawing = false; resetBtn.disabled = false;
+  if (!(CFG.cont && remaining() === 0)) drawBtn.disabled = false;
 }
 drawBtn.addEventListener('click', startDraw);
 function resetAll() {
   scatter(); drawn = []; drawnBalls = []; round = 0; blowing = 0;
-  drawBtn.disabled = false; renderStatus();
-  resultEl.innerHTML = '<span class="hint">按「開獎」開始</span>';
+  roundActive = false; releasing = false; pool = []; launched = 0;
+  drawBtn.disabled = false; setBtn.disabled = false; renderStatus();
+  resultEl.innerHTML = shakeMode ? '<span class="hint">搖一搖手機開始開獎</span>' : '<span class="hint">按「開獎」開始</span>';
   drawBtn.textContent = '開獎';
+  renderShakeHint();
 }
-resetBtn.addEventListener('click', () => { if (!drawing) resetAll(); });
+resetBtn.addEventListener('click', () => { if (!drawing && !releasing) resetAll(); });
+
+// ---------- 搖一搖開獎 ----------
+// 手機搖晃時機器裡的球會跟著翻滾；每搖一下（一陣搖晃後停下）就出一顆球
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const needsPermission = typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function';
+const shakeEl = $('shakeHint'), motionBtn = $('motionBtn');
+let shakeMode = false, motionSeen = false, lastAcc = null, energy = 0;
+let burst = false, burstStart = 0, quietSince = 0;
+const SHAKE_ON = 9, SHAKE_MIN_MS = 250, QUIET_MS = 220;
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity || e.acceleration;
+  if (!a || a.x == null) return;
+  if (!motionSeen) { motionSeen = true; enableShakeUI(); }
+  if (lastAcc) {
+    const d = Math.abs(a.x - lastAcc.x) + Math.abs(a.y - lastAcc.y) + Math.abs(a.z - lastAcc.z);
+    energy = energy * 0.75 + d * 0.25;
+  }
+  lastAcc = { x: a.x, y: a.y, z: a.z };
+}
+function shakeTick(now) {
+  energy *= 0.96; // 沒有事件時慢慢歸零
+  if (!shakeMode) return 0;
+  if (energy > SHAKE_ON) {
+    if (!burst) { burst = true; burstStart = now; }
+    quietSince = 0;
+  } else if (burst) {
+    if (!quietSince) quietSince = now;
+    if (now - quietSince > QUIET_MS) {
+      const long = quietSince - burstStart >= SHAKE_MIN_MS;
+      burst = false; quietSince = 0;
+      if (long) onShake();
+    }
+  }
+  return Math.min(1, Math.max(0, (energy - 3) / 14));
+}
+function onShake() {
+  if (drawing || releasing || dlg.style.display === 'flex') return;
+  if (!roundActive) {
+    if (CFG.cont && remaining() === 0) { showToast('號碼都開完了，請按「重來」'); return; }
+    if (!startRound()) return;
+  }
+  releaseOne();
+}
+function renderShakeHint() {
+  if (!shakeMode) { shakeEl.style.display = 'none'; return; }
+  shakeEl.style.display = 'block';
+  if (roundActive) shakeEl.textContent = `📳 再搖一下出下一顆（${launched}/${roundCount}）`;
+  else if (CFG.cont && remaining() === 0) shakeEl.textContent = '號碼都開完了，按「重來」重新開始';
+  else shakeEl.textContent = drawn.length ? '📳 搖一搖手機開下一輪' : '📳 搖一搖手機開獎，每搖一下出一顆球';
+}
+function enableShakeUI() {
+  shakeMode = true;
+  motionBtn.style.display = 'none';
+  drawBtn.style.display = 'none';
+  if (!drawn.length && !roundActive) resultEl.innerHTML = '<span class="hint">搖一搖手機開始開獎</span>';
+  renderShakeHint();
+  frameCamera(true);
+}
+function startMotion() {
+  addEventListener('devicemotion', onMotion);
+  // 3 秒內收不到感應器資料（例如電腦），就保留按鈕
+  setTimeout(() => { if (!motionSeen && isTouch) showToast('偵測不到搖動感應器，請用按鈕開獎'); }, 3000);
+}
+if (typeof DeviceMotionEvent !== 'undefined') {
+  if (needsPermission && isTouch) {
+    // iPhone / iPad：一定要使用者點一下才能讀取搖動
+    motionBtn.style.display = 'inline-block';
+    motionBtn.addEventListener('click', async () => {
+      try {
+        const res = await DeviceMotionEvent.requestPermission();
+        if (res === 'granted') { startMotion(); motionBtn.textContent = '已啟用，請搖一搖'; }
+        else showToast('沒有允許讀取動作感應，請用按鈕開獎');
+      } catch { showToast('無法啟用搖一搖，請用按鈕開獎'); }
+    });
+  } else startMotion();
+}
 
 // ---------- 紀錄（存在這台裝置） ----------
 const histEl = $('history');
@@ -432,6 +533,8 @@ applyConfig(); resetAll();
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 1 / 30);
+  const shakeLevel = shakeTick(performance.now());
+  stir = Math.max(blowing, shakeLevel, roundActive && !drawing ? 0.15 : 0);
   const steps = 3;
   for (let i = 0; i < steps; i++) physics(dt / steps);
   for (const b of balls) {
@@ -456,4 +559,4 @@ addEventListener('resize', () => {
   controls.minDistance = d * 0.5; controls.maxDistance = d * 1.8;
 });
 
-window.__lotto = { startDraw, get round() { return round; }, get remaining() { return remaining(); }, get cfg() { return CFG; }, get balls() { return balls.length; }, get drawn() { return drawn.slice(); }, get drawing() { return drawing; } };
+window.__lotto = { startDraw, get shakeMode() { return shakeMode; }, get roundActive() { return roundActive; }, get energy() { return energy; }, get round() { return round; }, get remaining() { return remaining(); }, get cfg() { return CFG; }, get balls() { return balls.length; }, get drawn() { return drawn.slice(); }, get drawing() { return drawing; } };

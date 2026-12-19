@@ -29,6 +29,9 @@
   .hint { color: #94a3b8; font-size: 14px; }
   #status { font-size: 13px; color: #fbbf24; min-height: 0; margin-top: 4px; }
   #status:empty { display: none; }
+  #shakeHint { display: none; margin-top: 8px; font-size: 18px; font-weight: 700; color: #fde68a; animation: wobble 1.2s ease-in-out infinite; }
+  @keyframes wobble { 0%,100% { transform: rotate(0); } 25% { transform: rotate(-3deg); } 75% { transform: rotate(3deg); } }
+  #motionBtn { display: none; margin-top: 8px; }
   @keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
   #btns { display: flex; justify-content: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
   button { min-height: 46px; min-width: 76px; padding: 0 18px; border: 0; border-radius: 23px; font-size: 17px; font-weight: 700;
@@ -61,12 +64,14 @@
 <body>
 <div id="top">
   <h1>大樂透開獎機</h1>
-  <p><span id="rule">1–49 選 6 個號碼＋1 個特別號</span>｜拖曳旋轉・雙指縮放・點球看號碼</p>
+  <p><span id="rule">1–49 選 6 個號碼＋1 個特別號</span>｜搖手機開獎・拖曳旋轉・點球看號碼</p>
 </div>
 <div id="toast"></div>
 <div id="panel">
   <div id="result"><span class="hint">按「開獎」開始</span></div>
   <div id="status" class="hint"></div>
+  <div id="shakeHint"></div>
+  <button id="motionBtn" class="primary">📳 點一下啟用「搖一搖開獎」</button>
   <div id="btns">
     <button id="draw" class="primary">開獎</button>
     <button id="reset">重來</button>
